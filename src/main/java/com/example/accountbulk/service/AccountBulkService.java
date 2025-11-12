@@ -18,59 +18,56 @@ import com.mongodb.client.model.WriteModel;
 @Service
 public class AccountBulkService {
 
-	 @Autowired
-	    private MongoTemplate mongoTemplate;
+    @Autowired
+    private MongoTemplate mongoTemplate;
 
-	    public void bulkUpsertAccounts(List<Account> accounts) {
-	        List<WriteModel<Document>> operations = new ArrayList<>();
+    public void bulkUpsertAccounts(List<Account> accounts) {
+        List<WriteModel<Document>> operations = new ArrayList<>();
 
-	        for (Account account : accounts) {
-	            for (var rel : account.getAccountCustomerRelation()) {
+        for (Account account : accounts) {
+            for (var rel : account.getAccountCustomerRelation()) {
 
-	                // Filter for main doc
-	                Document filter = new Document()
-	                        .append("accountNumber", account.getAccountNumber())
-	                        .append("productCode", account.getProductCode())
-	                        .append("accountCustomerRelation.customerKey.custId", rel.getCustomerKey().getCustId());
+                // --- Common filter based on composite key ---
+                Document filter = new Document()
+                        .append("accountNumber", account.getAccountNumber())
+                        .append("productCode", account.getProductCode())
+                        .append("accountCustomerRelation.customerKey.custId", rel.getCustomerKey().getCustId());
 
-	                // ✅ Update definition using arrayFilters
-	                Document update = new Document("$set",
-	                        new Document("accountNumber", account.getAccountNumber())
-	                                .append("productCode", account.getProductCode())
-	                                .append("accountCustomerRelation.$[rel].blockLetterIndicator", rel.getBlockLetterIndicator())
-	                                .append("accountCustomerRelation.$[rel].customerKey.customerBankId", rel.getCustomerKey().getCustomerBankId())
-	                );
+                // --- Update existing record if relation already exists ---
+                Document updateExisting = new Document("$set",
+                        new Document("accountCustomerRelation.$[rel].blockLetterIndicator", rel.getBlockLetterIndicator())
+                                .append("accountCustomerRelation.$[rel].customerKey.customerBankId", rel.getCustomerKey().getCustomerBankId()));
 
-	                UpdateOptions options = new UpdateOptions()
-	                        .arrayFilters(List.of(
-	                                Filters.eq("rel.customerKey.custId", rel.getCustomerKey().getCustId())
-	                        ));
+                UpdateOptions updateOptions = new UpdateOptions()
+                        .arrayFilters(List.of(
+                                Filters.eq("rel.customerKey.custId", rel.getCustomerKey().getCustId())
+                        ))
+                        .upsert(false);
 
-	                // ✅ 1st attempt: try updating existing
-	                operations.add(new UpdateOneModel<>(filter, update, options));
+                operations.add(new UpdateOneModel<>(filter, updateExisting, updateOptions));
 
-	                // ✅ 2nd attempt (fallback): upsert if document or array doesn't exist
-	                Document upsertFilter = new Document()
-	                        .append("accountNumber", account.getAccountNumber())
-	                        .append("productCode", account.getProductCode());
+                // --- Insert new relation if not already present ---
+                Document upsertFilter = new Document()
+                        .append("accountNumber", account.getAccountNumber())
+                        .append("productCode", account.getProductCode());
 
-	                Document pushRelation = new Document("$push",
-	                        new Document("accountCustomerRelation",
-	                                new Document("blockLetterIndicator", rel.getBlockLetterIndicator())
-	                                        .append("customerKey",
-	                                                new Document("custId", rel.getCustomerKey().getCustId())
-	                                                        .append("customerBankId", rel.getCustomerKey().getCustomerBankId())
-	                                        )));
+                Document addToSet = new Document("$addToSet",
+                        new Document("accountCustomerRelation",
+                                new Document("blockLetterIndicator", rel.getBlockLetterIndicator())
+                                        .append("customerKey",
+                                                new Document("custId", rel.getCustomerKey().getCustId())
+                                                        .append("customerBankId", rel.getCustomerKey().getCustomerBankId())
+                                        )));
 
-	                UpdateOptions upsertOptions = new UpdateOptions().upsert(true);
-	                operations.add(new UpdateOneModel<>(upsertFilter, pushRelation, upsertOptions));
-	            }
-	        }
+                UpdateOptions upsertOptions = new UpdateOptions().upsert(true);
+                operations.add(new UpdateOneModel<>(upsertFilter, addToSet, upsertOptions));
+            }
+        }
 
-	        if (!operations.isEmpty()) {
-	            mongoTemplate
-	                    .getCollection("account")
-	                    .bulkWrite(operations, new BulkWriteOptions().ordered(false));
-	        }
-	    }
-	}
+        if (!operations.isEmpty()) {
+            mongoTemplate
+                    .getCollection("account")
+                    .bulkWrite(operations, new BulkWriteOptions().ordered(false));
+        }
+    }
+}
