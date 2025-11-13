@@ -10,28 +10,43 @@ import org.springframework.stereotype.Service;
 import com.example.accountbulk.model.Account;
 import com.example.accountbulk.model.AccountQueryBuilder;
 import com.example.accountbulk.model.AccountQueryDao;
+import com.mongodb.bulk.BulkWriteResult;
 
 @Service
 public class AccountBulkService2 {
+	
+	@Autowired
+    private MongoTemplate mongoTemplate;
 
-	 @Autowired
-	    private MongoTemplate mongoTemplate;
+    @Autowired
+    private AccountQueryBuilder accountQueryBuilder;
 
-	    public void processBulk(List<Account> accounts) {
-	        List<AccountQueryDao> queryList = AccountQueryBuilder.buildQueryList(accounts);
+    public void processBulk(List<Account> accounts) {
 
-	        // 🔹 Separate $set (update existing) and $push/$addToSet (upsert)
-	        BulkOperations bulkOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Account.class);
+        // 1️⃣ Build query lists
+        List<AccountQueryDao> updateQueries = accountQueryBuilder.buildUpdateQueries(accounts);
+        List<AccountQueryDao> upsertQueries = accountQueryBuilder.buildUpsertQueries(accounts);
 
-	        for (int i = 0; i < queryList.size(); i += 2) {
-	            // index 0: update, index 1: push fallback
-	            AccountQueryDao updateDao = queryList.get(i);
-	            AccountQueryDao upsertDao = queryList.get(i + 1);
+        // 2️⃣ Run bulk update
+        BulkOperations updateOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Account.class);
+        updateQueries.forEach(qd -> updateOps.updateOne(qd.getQuery(), qd.getUpdate()));
+        BulkWriteResult updateResult = updateOps.execute();
 
-	            bulkOps.updateOne(updateDao.getQuery(), updateDao.getUpdate());
-	            bulkOps.upsert(upsertDao.getQuery(), upsertDao.getUpdate());
-	        }
+        int updatedCount = updateResult.getModifiedCount();
 
-	        bulkOps.execute();
-	    }
-	}
+        System.out.println("🔹 Updated records count: " + updatedCount);
+        System.out.println("🔹 Total records expected: " + updateQueries.size());
+
+        // 3️⃣ If not all updated, perform upserts
+        if (updatedCount < updateQueries.size()) {
+            System.out.println("⚙️ Performing upserts for missing records...");
+            BulkOperations upsertOps = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, Account.class);
+            upsertQueries.forEach(qd -> upsertOps.upsert(qd.getQuery(), qd.getUpdate()));
+            BulkWriteResult upsertResult = upsertOps.execute();
+
+            System.out.println("✅ Upserted new records: " + upsertResult.getUpserts().size());
+        } else {
+            System.out.println("✅ All records updated successfully — no upserts needed.");
+        }
+    }
+}
